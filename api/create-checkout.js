@@ -1,41 +1,35 @@
-import Stripe from 'stripe';
+import { APP } from '../lib/app.js';
+import { createOrder } from '../lib/paypal.js';
+import { stylePrompts } from '../lib/styles.js';
+import { toPath } from '../lib/photos.js';
 
-export const config = { api: { bodyParser: true } };
 
 export default async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Origin', 'https://ouryorkie.com');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST') return res.status(405).end();
 
+  const { style, photoUrl } = req.body || {};
+  const photoPath = toPath(photoUrl);
+  if (!Object.hasOwn(stylePrompts, style ?? '') || !photoPath) {
+    return res.status(400).json({ error: 'Missing or invalid style or photo' });
+  }
+  // The order travels inside the PayPal payment, so it cannot be changed later.
+  const customId = style + '|' + photoPath;
+  if (customId.length > 127) return res.status(400).json({ error: 'Photo name is too long' });
+
   try {
-    const { style, photoUrl } = req.body;
-    console.log('Creating checkout for:', style, photoUrl);
-
-    const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
-
-    const session = await stripe.checkout.sessions.create({
-      payment_method_types: ['card'],
-      line_items: [{
-        price_data: {
-          currency: 'usd',
-          product_data: { name: 'Yorkie Portrait. ' + style },
-          unit_amount: 1900,
-        },
-        quantity: 1,
-      }],
-      mode: 'payment',
-      success_url: 'https://ouryorkie.com/portrait-success',
-      cancel_url: 'https://ouryorkie.com/yorkie-portraits',
-      metadata: { style: style, photo_url: photoUrl },
+    const order = await createOrder({
+      customId,
+      style,
+      returnUrl: APP + '/api/paypal-return',
+      cancelUrl: 'https://ouryorkie.com/yorkie-portraits/',
     });
-
-    console.log('Session created:', session.id);
-    res.json({ url: session.url });
-  } catch(err) {
+    res.json({ url: order.url });
+  } catch (err) {
     console.error('Checkout error:', err.message);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Could not start the payment' });
   }
 }
